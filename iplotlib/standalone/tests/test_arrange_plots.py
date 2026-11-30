@@ -14,6 +14,7 @@ import gc
 import sys
 import unittest
 import weakref
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import numpy as np
@@ -78,6 +79,16 @@ def _titles(canvas: Canvas) -> list:
 
 def _plot(canvas: Canvas, title: str) -> PlotXY:
     return next(plot for plot, _ in layout.slots_of(canvas) if plot.plot_title == title)
+
+
+def _add_stack(plot: PlotXY):
+    """Give the plot a second stack, with the same rising line and a Y axis of its own."""
+    signal = SignalXY(label=f'{plot.plot_title} second', uid=plot.plot_title)
+    signal.set_data([np.linspace(0.0, 9.0, 10), np.linspace(0.0, 9.0, 10)])
+    axis = LinearAxis()
+    axis.parent = weakref.ref(plot)
+    plot.axes[1].append(axis)
+    plot.add_signal(signal, stack=2)
 
 
 def _slots(canvas: Canvas) -> list:
@@ -1056,6 +1067,75 @@ class TestArrangePlots(unittest.TestCase):
                 self.app.processEvents()
                 self.assertEqual(_titles(canvas), [['0.0', None, '2.0']])
                 self.assertEqual(self._drawn_count(qt_canvas), 2)
+
+    def _heights(self, qt_canvas, canvas) -> dict:
+        """The height of the cell each plot is drawn in by pyqtgraph, in pixels, by its title."""
+        return {plot.plot_title: self._impl(qt_canvas, canvas, plot.plot_title).parentItem().sceneBoundingRect()
+                .height() for plot, _ in layout.slots_of(canvas)}
+
+    def test_in_pyqtgraph_an_empty_row_is_as_tall_as_a_row_of_a_plot(self):
+        # As in matplotlib, the plots keep the height they have with no row empty, whether a plot is removed or the
+        # canvas is drawn with the row empty, and undo gives the plot removed its height back.
+        canvas, qt_canvas, _, _ = self._qt_canvas('pyqt')
+        full = self._heights(qt_canvas, canvas)
+        qt_canvas.remove_plot(_plot(canvas, '0.0'))
+        self.app.processEvents()
+        removed = self._heights(qt_canvas, canvas)
+        qt_canvas.undo()
+        self.app.processEvents()
+        restored = self._heights(qt_canvas, canvas)
+        canvas, qt_canvas, _, _ = self._qt_canvas('pyqt', empty=[(0, 0)])
+        drawn = self._heights(qt_canvas, canvas)
+
+        self.assertEqual(set(removed), {'1.0', '2.0'})
+        for title in removed:
+            self.assertAlmostEqual(removed[title], full[title], delta=1)
+            self.assertAlmostEqual(drawn[title], full[title], delta=1)
+        for title in full:
+            self.assertAlmostEqual(restored[title], full[title], delta=1)
+
+    def test_in_pyqtgraph_an_empty_row_is_as_tall_as_the_smallest_plot(self):
+        # pyqtgraph gives a plot of more stacks more height: the empty row takes the height of the plot of fewest.
+        canvas, qt_canvas, _, _ = self._qt_canvas('pyqt', empty=[(1, 0)])
+        _add_stack(_plot(canvas, '0.0'))
+        qt_canvas.set_canvas(canvas)
+        self.app.processEvents()
+        cells = {title: self._impl(qt_canvas, canvas, title).parentItem().sceneBoundingRect()
+                 for title in ('0.0', '2.0')}
+        # Between the two plots: the spacing of the grid on each side of the empty row.
+        empty = cells['2.0'].top() - cells['0.0'].bottom() - 2 * qt_canvas._parser.figure.ci.layout.verticalSpacing()
+
+        self.assertGreater(cells['0.0'].height(), cells['2.0'].height() + 10)
+        self.assertAlmostEqual(empty, cells['2.0'].height(), delta=1)
+
+    def test_in_pyqtgraph_a_row_layout_leaves_empty_is_as_tall_as_a_row_of_a_plot(self):
+        # The plots moved without drawing them again (see PyQtGraphParser.relayout) keep the height of four plots.
+        canvas, qt_canvas, _, _ = self._qt_canvas('pyqt', columns=(4,))
+        four = self._heights(qt_canvas, canvas)
+        canvas, qt_canvas, _, _ = self._qt_canvas('pyqt')
+        qt_canvas.lay_out(4, 1)
+        self.app.processEvents()
+        laid_out = self._heights(qt_canvas, canvas)
+
+        self.assertEqual(set(laid_out), {'0.0', '1.0', '2.0'})
+        for title in laid_out:
+            self.assertAlmostEqual(laid_out[title], four[title], delta=1)
+
+    def test_in_pyqtgraph_a_canvas_with_no_empty_row_is_laid_out_as_before(self):
+        # The rows of plots ask for no height of their own, those a plot spans too: the plots keep the height
+        # pyqtgraph gives them.
+        from iplotlib.impl.pyqtgraph.pyQtGraphCanvas import PyQtGraphParser
+        heights = []
+        for sized in (True, False):
+            with nullcontext() if sized else patch.object(PyQtGraphParser, '_size_empty_rows', lambda parser: None):
+                canvas, qt_canvas, _, _ = self._qt_canvas('pyqt', columns=(3, 1), empty=[(1, 0)])
+                _plot(canvas, '0.0').row_span = 2
+                _add_stack(_plot(canvas, '0.1'))
+                qt_canvas.set_canvas(canvas)
+                self.app.processEvents()
+                heights.append(self._heights(qt_canvas, canvas))
+
+        self.assertEqual(heights[0], heights[1])
 
     def test_remove_plot_is_greyed_out_for_the_only_plot_and_while_a_plot_has_the_focus(self):
         for backend in BACKENDS:

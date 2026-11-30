@@ -4,6 +4,7 @@ plots on its own once those data are, as the canvas drawn whole draws it."""
 import random
 import time
 import unittest
+from contextlib import nullcontext
 from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -272,6 +273,66 @@ class PendingPlacesTest(unittest.TestCase):
                 self.assertEqual(self._pending_shown(qt_canvas), {(0, 0), (1, 0)})
                 self.assertFalse(qt_canvas.draw_plot(dropped))
                 self.assertEqual([len(stacks) for stacks in self._drawn(qt_canvas)], [0, 0, 0])
+
+    def test_a_place_dropped_leaves_the_others_the_height_they_have_with_all_drawn(self):
+        def heights(qt_canvas, plots) -> list:
+            parser = qt_canvas._parser
+            impls = [parser._plot_impl_plot_lut[id(plot)][0] for plot in plots]
+            return [impl.get_window_extent().height if hasattr(impl, 'get_window_extent')
+                    else impl.parentItem().sceneBoundingRect().height() for impl in impls]
+
+        def column() -> Canvas:
+            canvas = Canvas(3, 1)
+            for name in ('A', 'BB', 'CCC'):
+                plot = PlotXY(axes=[LinearAxis(is_date=True), [LinearAxis()]])
+                plot.add_signal(_variable(name), stack=1)
+                canvas.add_plot(plot, 0)
+            return canvas
+
+        def shown(qt_canvas):
+            # As tall as on a screen: a short canvas leaves the layout little height to share out wrongly.
+            qt_canvas.show()
+            self.addCleanup(qt_canvas.close)
+            self.app.processEvents()
+            return qt_canvas
+
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                whole = column()
+                drawn_whole = heights(shown(self._qt_canvas(backend, whole)), whole.plots[0][1:])
+                canvas = column()
+                qt_canvas = shown(self._qt_canvas(backend, canvas, _places(canvas)))
+                for plot in canvas.plots[0][1:]:
+                    qt_canvas.draw_plot(plot)
+                canvas.plots[0][0] = None
+                qt_canvas.drop_pending_place(0, 0)
+                self.app.processEvents()
+
+                for height, height_whole in zip(heights(qt_canvas, canvas.plots[0][1:]), drawn_whole):
+                    self.assertAlmostEqual(height, height_whole, delta=1)
+
+    def test_in_pyqtgraph_places_pending_beside_a_plot_drawn_are_laid_out_as_before(self):
+        # The plot drawn first leaves their rows empty for a moment: they keep asking for no height of their own.
+        from iplotlib.impl.pyqtgraph.pyQtGraphCanvas import PyQtGraphParser
+        heights = []
+        for sized in (True, False):
+            with nullcontext() if sized else patch.object(PyQtGraphParser, '_size_empty_rows', lambda parser: None):
+                canvas = Canvas(3, 1)
+                for name in ('A', 'BB', 'CCC'):
+                    plot = PlotXY(axes=[LinearAxis(is_date=True), [LinearAxis()]])
+                    plot.add_signal(_variable(name), stack=1)
+                    canvas.add_plot(plot, 0)
+                places = _places(canvas)
+                del places[(0, 0)]
+                qt_canvas = self._qt_canvas('pyqt', canvas, places)
+                qt_canvas.show()
+                self.addCleanup(qt_canvas.close)
+                self.app.processEvents()
+                heights.append([round(cell.sceneBoundingRect().height(), 3)
+                                for _, cell in sorted(qt_canvas._parser._cell_gl.items())])
+
+        self.assertEqual(len(heights[0]), 3)
+        self.assertEqual(heights[0], heights[1])
 
     def test_a_redraw_keeps_waiting_for_the_plots_still_pending(self):
         for backend in BACKENDS:
