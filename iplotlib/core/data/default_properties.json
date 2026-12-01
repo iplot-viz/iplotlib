@@ -14,7 +14,7 @@
   "grid": true,
   "grid_spacing_label": false,
   "ticks_position": false,
-  "tick_number": 7,
+  "tick_number": 5,
   "background_color": "#FFFFFF",
   "legend": true,
   "legend_position": "upper right",
