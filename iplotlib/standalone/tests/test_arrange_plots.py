@@ -14,6 +14,7 @@ import gc
 import sys
 import unittest
 import weakref
+from contextlib import nullcontext
 from unittest.mock import patch
 
 import numpy as np
@@ -78,6 +79,16 @@ def _titles(canvas: Canvas) -> list:
 
 def _plot(canvas: Canvas, title: str) -> PlotXY:
     return next(plot for plot, _ in layout.slots_of(canvas) if plot.plot_title == title)
+
+
+def _add_stack(plot: PlotXY):
+    """Give the plot a second stack, with the same rising line and a Y axis of its own."""
+    signal = SignalXY(label=f'{plot.plot_title} second', uid=plot.plot_title)
+    signal.set_data([np.linspace(0.0, 9.0, 10), np.linspace(0.0, 9.0, 10)])
+    axis = LinearAxis()
+    axis.parent = weakref.ref(plot)
+    plot.axes[1].append(axis)
+    plot.add_signal(signal, stack=2)
 
 
 def _slots(canvas: Canvas) -> list:
@@ -1009,6 +1020,134 @@ class TestArrangePlots(unittest.TestCase):
                 # The plot in focus takes the whole canvas.
                 point = (qt_canvas.width() * 0.3, qt_canvas.height() * 0.2)
                 self.assertFalse(self._menu_action(mouse, point, 'Unstack').isEnabled())
+
+    @staticmethod
+    def _drawn_count(qt_canvas) -> int:
+        """How many plots the backend draws."""
+        parser = qt_canvas._parser
+        return len(parser._cell_gl) if hasattr(parser, '_cell_gl') else len(parser.figure.axes)
+
+    def test_remove_plot_in_the_menu_removes_the_plot_and_undo_and_redo_take_it_back_and_forth(self):
+        for backend in BACKENDS:
+            with self.subTest(backend):
+                canvas, qt_canvas, mouse, arranged = self._qt_canvas(backend)
+                parser = qt_canvas._parser
+                gone = _plot(canvas, '1.0')
+                parser.set_oaw_axis_limits(self._impl(qt_canvas, canvas, '2.0'), 0, (3.0, 6.0))
+                qt_canvas._flush_view()
+                self.app.processEvents()
+                view = parser.get_oaw_axis_limits(self._impl(qt_canvas, canvas, '1.0'), 0)
+
+                remove = self._menu_action(mouse, mouse.cell(1, 0), 'Remove plot')
+                texts = [action.text() for action in remove.parent().actions()]
+                self.assertEqual(texts.index('Remove plot'), texts.index('Unstack') + 1)
+                self.assertTrue(remove.isEnabled())
+                remove.trigger()
+                self.app.processEvents()
+
+                self.assertEqual(_titles(canvas), [['0.0', None, '2.0']])
+                self.assertEqual(arranged[-1], [(layout.Slot(1, 0), None)])
+                self.assertEqual(qt_canvas.get_next_undo_cmd_name(), 'Remove plot')
+                self.assertEqual(self._drawn_count(qt_canvas), 2)
+                self.assertFalse(parser._plot_impl_plot_lut.get(id(gone)))
+                for title, place in (('0.0', (0, 0, 1, 1)), ('2.0', (2, 0, 1, 1))):
+                    self.assertEqual(self._drawn_place(qt_canvas, self._impl(qt_canvas, canvas, title)), place)
+                np.testing.assert_allclose(parser.get_oaw_axis_limits(self._impl(qt_canvas, canvas, '2.0'), 0),
+                                           (3.0, 6.0))
+
+                qt_canvas.undo()
+                self.app.processEvents()
+                self.assertIs(canvas.plots[0][1], gone)
+                self.assertEqual(arranged[-1], [(None, layout.Slot(1, 0))])
+                self.assertEqual(self._drawn_count(qt_canvas), 3)
+                self.assertEqual(self._drawn_place(qt_canvas, self._impl(qt_canvas, canvas, '1.0')), (1, 0, 1, 1))
+                np.testing.assert_allclose(parser.get_oaw_axis_limits(self._impl(qt_canvas, canvas, '1.0'), 0), view)
+
+                qt_canvas.redo()
+                self.app.processEvents()
+                self.assertEqual(_titles(canvas), [['0.0', None, '2.0']])
+                self.assertEqual(self._drawn_count(qt_canvas), 2)
+
+    def _heights(self, qt_canvas, canvas) -> dict:
+        """The height of the cell each plot is drawn in by pyqtgraph, in pixels, by its title."""
+        return {plot.plot_title: self._impl(qt_canvas, canvas, plot.plot_title).parentItem().sceneBoundingRect()
+                .height() for plot, _ in layout.slots_of(canvas)}
+
+    def test_in_pyqtgraph_an_empty_row_is_as_tall_as_a_row_of_a_plot(self):
+        # As in matplotlib, the plots keep the height they have with no row empty, whether a plot is removed or the
+        # canvas is drawn with the row empty, and undo gives the plot removed its height back.
+        canvas, qt_canvas, _, _ = self._qt_canvas('pyqt')
+        full = self._heights(qt_canvas, canvas)
+        qt_canvas.remove_plot(_plot(canvas, '0.0'))
+        self.app.processEvents()
+        removed = self._heights(qt_canvas, canvas)
+        qt_canvas.undo()
+        self.app.processEvents()
+        restored = self._heights(qt_canvas, canvas)
+        canvas, qt_canvas, _, _ = self._qt_canvas('pyqt', empty=[(0, 0)])
+        drawn = self._heights(qt_canvas, canvas)
+
+        self.assertEqual(set(removed), {'1.0', '2.0'})
+        for title in removed:
+            self.assertAlmostEqual(removed[title], full[title], delta=1)
+            self.assertAlmostEqual(drawn[title], full[title], delta=1)
+        for title in full:
+            self.assertAlmostEqual(restored[title], full[title], delta=1)
+
+    def test_in_pyqtgraph_an_empty_row_is_as_tall_as_the_smallest_plot(self):
+        # pyqtgraph gives a plot of more stacks more height: the empty row takes the height of the plot of fewest.
+        canvas, qt_canvas, _, _ = self._qt_canvas('pyqt', empty=[(1, 0)])
+        _add_stack(_plot(canvas, '0.0'))
+        qt_canvas.set_canvas(canvas)
+        self.app.processEvents()
+        cells = {title: self._impl(qt_canvas, canvas, title).parentItem().sceneBoundingRect()
+                 for title in ('0.0', '2.0')}
+        # Between the two plots: the spacing of the grid on each side of the empty row.
+        empty = cells['2.0'].top() - cells['0.0'].bottom() - 2 * qt_canvas._parser.figure.ci.layout.verticalSpacing()
+
+        self.assertGreater(cells['0.0'].height(), cells['2.0'].height() + 10)
+        self.assertAlmostEqual(empty, cells['2.0'].height(), delta=1)
+
+    def test_in_pyqtgraph_a_row_layout_leaves_empty_is_as_tall_as_a_row_of_a_plot(self):
+        # The plots moved without drawing them again (see PyQtGraphParser.relayout) keep the height of four plots.
+        canvas, qt_canvas, _, _ = self._qt_canvas('pyqt', columns=(4,))
+        four = self._heights(qt_canvas, canvas)
+        canvas, qt_canvas, _, _ = self._qt_canvas('pyqt')
+        qt_canvas.lay_out(4, 1)
+        self.app.processEvents()
+        laid_out = self._heights(qt_canvas, canvas)
+
+        self.assertEqual(set(laid_out), {'0.0', '1.0', '2.0'})
+        for title in laid_out:
+            self.assertAlmostEqual(laid_out[title], four[title], delta=1)
+
+    def test_in_pyqtgraph_a_canvas_with_no_empty_row_is_laid_out_as_before(self):
+        # The rows of plots ask for no height of their own, those a plot spans too: the plots keep the height
+        # pyqtgraph gives them.
+        from iplotlib.impl.pyqtgraph.pyQtGraphCanvas import PyQtGraphParser
+        heights = []
+        for sized in (True, False):
+            with nullcontext() if sized else patch.object(PyQtGraphParser, '_size_empty_rows', lambda parser: None):
+                canvas, qt_canvas, _, _ = self._qt_canvas('pyqt', columns=(3, 1), empty=[(1, 0)])
+                _plot(canvas, '0.0').row_span = 2
+                _add_stack(_plot(canvas, '0.1'))
+                qt_canvas.set_canvas(canvas)
+                self.app.processEvents()
+                heights.append(self._heights(qt_canvas, canvas))
+
+        self.assertEqual(heights[0], heights[1])
+
+    def test_remove_plot_is_greyed_out_for_the_only_plot_and_while_a_plot_has_the_focus(self):
+        for backend in BACKENDS:
+            with self.subTest(backend):
+                _, qt_canvas, mouse, _ = self._qt_canvas(backend, columns=(1,))
+                self.assertFalse(self._menu_action(mouse, mouse.cell(0, 0), 'Remove plot').isEnabled())
+
+                canvas, qt_canvas, mouse, _ = self._qt_canvas(backend)
+                qt_canvas._full_screen_mode_on(self._impl(qt_canvas, canvas, '0.0'))
+                self.app.processEvents()
+                point = (qt_canvas.width() * 0.3, qt_canvas.height() * 0.2)
+                self.assertFalse(self._menu_action(mouse, point, 'Remove plot').isEnabled())
 
     def test_undo_or_redo_that_takes_the_plot_in_focus_away_shows_all_the_plots(self):
         for backend in BACKENDS:

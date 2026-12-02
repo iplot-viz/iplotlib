@@ -553,6 +553,24 @@ class PyQtGraphParser(BackendParserBase):
         self.figure.addItem(cell_gl, row=layout_row, col=col, rowspan=rowspan, colspan=colspan)
         self._cell_gl[(row, col)] = cell_gl
 
+    def _size_empty_rows(self):
+        """Make each row of the grid that nothing takes ask for the height of the smallest plot drawn, as if it held
+        that plot: Qt gives a row that asks for no height more than its share, and the plots less, where matplotlib
+        gives every row the same share."""
+        grid = self.figure.ci
+        pending = list(self._pending_cells.values())
+        plots = [cell for cell in self._cell_gl.values()
+                 if cell not in pending and len({row for row, _ in grid.items.get(cell, ())}) == 1]
+        smallest = min(plots, key=lambda cell: cell.effectiveSizeHint(Qt.SizeHint.PreferredSize).height(),
+                       default=None)
+        first, rows = self._row_offset, getattr(self, '_grid_shape', (0, 0))[0]
+        for row in range(max(grid.layout.rowCount(), first + rows)):
+            empty = smallest is not None and first <= row < first + rows and not grid.rows.get(row)
+            minimum = smallest.effectiveSizeHint(Qt.SizeHint.MinimumSize).height() if empty else 0
+            preferred = smallest.effectiveSizeHint(Qt.SizeHint.PreferredSize).height() if empty else 0
+            grid.layout.setRowMinimumHeight(row, minimum)
+            grid.layout.setRowPreferredHeight(row, preferred)
+
     def relayout(self) -> bool:
         # The layout of each plot moves whole, with its stacks, axes and legends. A slider is kept by the place of
         # its plot, and the title spans the columns the canvas had: those canvases are drawn again.
@@ -583,12 +601,14 @@ class PyQtGraphParser(BackendParserBase):
         # The plots of a column share the width of their Y axes.
         for col in range(self.canvas.cols):
             self.align_y_axis(col)
+        self._size_empty_rows()
         return True
 
     def show_pending_place(self, column: int, row: int, row_span: int, col_span: int):
         cell_gl = self._ensure_cell_layout(row, column, row_span, col_span)
         cell_gl.addLabel(PENDING_PLACE_TEXT, row=0, col=0, color='#808080')
         self._pending_cells[(column, row)] = cell_gl
+        self._size_empty_rows()
 
     def show_pending_progress(self, column: int, row: int, done: int, total: int):
         cell_gl = self._pending_cells.get((column, row))
@@ -606,6 +626,7 @@ class PyQtGraphParser(BackendParserBase):
         # The grid drops what it had set for the rows and the columns of an item it removes: an empty place keeps
         # its share, as it does in a canvas drawn whole.
         self.set_canvas_gridspec(*self._grid_shape)
+        self._size_empty_rows()
 
     def export_image(self, filename: str, **kwargs):
         canvas = kwargs.get('canvas')
@@ -1543,6 +1564,7 @@ class PyQtGraphParser(BackendParserBase):
             cell_gl.addItem(axis_items["bottom"].common_label, row=len(i_plot.signals) + 1, col=0)
 
         self.align_y_axis(col)
+        self._size_empty_rows()
 
         # Update grid spacing labels after all data and axes are configured
         for plot in stack_map.values():

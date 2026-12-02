@@ -1,3 +1,4 @@
+import json
 from functools import partial
 from iplotlib.core.signal import SignalXY, SignalContour
 import unittest
@@ -224,6 +225,16 @@ class ThemeColorsTest(unittest.TestCase):
     def test_without_a_theme_the_colours_are_drawn_as_set(self):
         property_manager.set_theme_colors({})
         self.assertEqual(self.pm.get_value(Canvas(), 'background_color'), '#FFFFFF')
+
+
+class ShippedDefaultsTest(unittest.TestCase):
+    def test_five_ticks_and_labels_by_default(self):
+        # From the shipped file: an exported configuration in the home folder replaces it.
+        with open(property_manager.file_name) as f:
+            shipped = json.load(f)
+        pm = PropertyManager()
+        pm.default = shipped
+        self.assertEqual(pm.get_value(Canvas(), 'tick_number'), 5)
 
 
 if __name__ == "__main__":
