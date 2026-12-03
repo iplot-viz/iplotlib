@@ -12,6 +12,7 @@ import unittest
 import numpy as np
 from iplotProcessing.core import BufferObject
 
+from iplotlib.core.signal import SignalXY
 from iplotlib.interface import iplotSignalAdapter as adapter_module
 from iplotlib.interface.iplotSignalAdapter import IplotSignalAdapter
 
@@ -96,6 +97,22 @@ class TruncateToTargetTests(unittest.TestCase):
             IplotSignalAdapter.truncate_to_target(source, target, source_label='y', target_label='x')
         levels = [r.levelno for r in cm.records if 'different lengths' in r.getMessage()]
         self.assertEqual(levels, [logging.DEBUG, logging.WARNING])
+
+    def test_the_times_of_the_frames_of_a_waveform_are_kept_without_a_warning(self):
+        # A plot with a slider: a row of y per frame, a z with the time of each, an x along the waveform.
+        for frames, points in ((4, 20), (40, 20)):
+            with self.subTest(frames=frames, points=points):
+                signal = SignalXY(label='waveform')
+                times = 1_796_204_908_000_000_000 + np.arange(frames, dtype=np.int64) * 10**9
+                with self.assertNoLogs(adapter_module.logger.name, level='WARNING'):
+                    signal.set_data([np.arange(points), np.zeros((frames, points)), times])
+                self.assertEqual(list(signal.z_data), list(times))
+
+    def test_a_z_that_is_not_one_per_row_of_y_is_still_aligned_to_x(self):
+        signal = SignalXY(label='curve')
+        with self.assertLogs(adapter_module.logger.name, level='WARNING'):
+            signal.set_data([np.arange(3), np.zeros((5, 3)), np.arange(10)])
+        self.assertEqual(len(signal.z_data), 3)
 
 
 if __name__ == '__main__':

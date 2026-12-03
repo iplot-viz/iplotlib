@@ -2555,13 +2555,19 @@ class BackendParserBase(ABC):
         Returns a list of PlotXYWithSlider instances that share the same time range with the given PlotXYWithSlider
         """
         shared = []
-        base_begin, base_end = plot_with_slider.axes[0].get_limits('original')
+        base_begin, base_end = self._slider_range(plot_with_slider)
+        if base_begin is None or base_end is None:
+            return shared
         # Those still waiting for their data take the value of the others once drawn (see draw_plot).
         pending = self._pending_places_of(self.canvas)
         for i, col in enumerate(self.canvas.plots):
             for j, plot in enumerate(col):
                 if (i, j) in pending or not (isinstance(plot, PlotXYWithSlider) or isinstance(plot,
                                                                          PlotContourWithSlider)) or plot == plot_with_slider:
+                    continue
+
+                begin, end = plot.axes[0].get_limits('original')
+                if begin is None or end is None:
                     continue
 
                 # Check if it is date and the max difference is 1 second
@@ -2575,13 +2581,36 @@ class BackendParserBase(ABC):
                 else:
                     is_date = plot.axes[0].is_date
 
-                begin, end = plot.axes[0].get_limits('original')
                 max_diff = self._pm.get_value(self.canvas, 'max_diff')
                 max_diff_ns = max_diff * 1e9 if is_date else max_diff
 
                 if abs(begin - base_begin) <= max_diff_ns and abs(end - base_end) <= max_diff_ns:
                     shared.append(plot)
         return shared
+
+    @staticmethod
+    def _slider_range(plot: PlotXYWithSlider | PlotContourWithSlider) -> tuple:
+        """The time range of the slider of `plot`, which a drawing gives its X axis (see update_original_axis_limits).
+        A plot drawn after the others has none yet when an expression gives its X, as for a waveform: it is that of the
+        times of its signals."""
+        begin, end = plot.axes[0].get_limits('original')
+        if (begin is not None and end is not None) or not isinstance(plot, PlotXYWithSlider):
+            return begin, end
+        begin = end = None
+        for stack in plot.signals.values():
+            for signal in stack:
+                time = getattr(signal, 'time', None) if signal is not None else None
+                if time is None or not len(time):
+                    continue
+                time = np.asarray(time)
+                if np.issubdtype(time.dtype, np.floating):
+                    time = time[~np.isnan(time)]
+                if not len(time):
+                    continue
+                first, last = np.min(time).item(), np.max(time).item()
+                begin = first if begin is None else min(begin, first)
+                end = last if end is None else max(end, last)
+        return begin, end
 
     def get_shared_plots(self, which='original'):
         """
