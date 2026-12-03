@@ -110,10 +110,13 @@ class StatusInfo:
     inf: int = 0
     #: The x, y or z expression whose failure the status gives, if it gives one.
     expression: str = ''
+    #: The times and the samples of each that make the points of a waveform (see _times_by_samples).
+    times_by_samples: tuple = ()
 
     def reset(self):
         self.msg = ''
         self.num_points = 0
+        self.times_by_samples = ()
         self.result = Result.READY
         self.stage = Stage.INIT
         self.sep = '|'
@@ -129,7 +132,8 @@ class StatusInfo:
         elif self.result == Result.READY:
             return self.result
         elif self.result == Result.SUCCESS:
-            return f"{self.result}{self.sep}{self.num_points} points" + \
+            times_by_samples = " ({} × {})".format(*self.times_by_samples) if self.times_by_samples else ""
+            return f"{self.result}{self.sep}{self.num_points} points{times_by_samples}" + \
                 (f"{self.sep} {self.inf} infinities" if self.inf > 0 else "")
 
 
@@ -138,10 +142,18 @@ def _as_python_number(value):
 
 
 def _num_points(x, y) -> int:
-    """The points of the lines of a signal: its samples, times the columns of a Y that has one per line."""
-    if np.ndim(x) == 1 and np.ndim(y) == 2 and len(y) == len(x):
+    """The points of the lines of a signal: its samples, times the columns of a Y that has one per line, or times the
+    rows of one with a line per row, as a waveform has one per time (see _times_by_samples)."""
+    if np.ndim(x) == 1 and np.ndim(y) == 2 and len(x) in np.shape(y):
         return int(np.size(y))
     return len(x)
+
+
+def _times_by_samples(x, y) -> tuple:
+    """The times and the samples of each of a waveform, whose Y has a line along X per row, or () for other signals."""
+    if np.ndim(x) == 1 and np.ndim(y) == 2 and len(y) != len(x) and np.shape(y)[1] == len(x):
+        return tuple(int(n) for n in np.shape(y))
+    return ()
 
 
 @dataclass
@@ -506,6 +518,7 @@ class IplotSignalAdapter(ProcessingSignal):
         self.status_info.reset()
         self.status_info.stage = Stage.PROC
         self.status_info.num_points = _num_points(self.x_data, self.y_data)
+        self.status_info.times_by_samples = _times_by_samples(self.x_data, self.y_data)
         self.status_info.inf = int(np.sum(np.isinf(np.asarray(self.y_data, dtype=float))))
         self.status_info.result = Result.SUCCESS
 
@@ -662,9 +675,12 @@ class IplotSignalAdapter(ProcessingSignal):
         self.y_data = self.truncate_to_target(self.y_data, self.x_data,
                                               source_label='y', target_label='x')
 
-        # 3. Fix x-z shape mismatch.
-        self.z_data = self.truncate_to_target(self.z_data, self.x_data,
-                                              source_label='z', target_label='x')
+        # 3. Fix x-z shape mismatch. A z with a value per row of a 2D y, as the times of the frames of a waveform, goes
+        # with those rows and not with x.
+        if not (np.ndim(self.y_data) == 2 and self.z_data is not None and np.ndim(self.z_data) == 1
+                and len(self.z_data) == np.shape(self.y_data)[0]):
+            self.z_data = self.truncate_to_target(self.z_data, self.x_data,
+                                                  source_label='z', target_label='x')
 
         # 3b. Align envelope avg buffer to x_data for the minimap snapshot guard below.
         if getattr(self, 'envelope', False) and len(self.data_store) >= 4:
