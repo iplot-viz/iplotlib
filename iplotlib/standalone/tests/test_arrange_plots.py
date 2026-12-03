@@ -27,7 +27,7 @@ from iplotlib.core import layout
 from iplotlib.core.axis import LinearAxis
 from iplotlib.core.canvas import Canvas
 from iplotlib.core.display import MODE_FIXED, DisplayScale
-from iplotlib.core.plot import PlotXY
+from iplotlib.core.plot import PlotXY, PlotXYWithSlider
 from iplotlib.core.signal import SignalXY
 from iplotlib.impl.pyqtgraph.pyQtGraphCanvas import _LegendEye
 from iplotlib.qt.gui.iplotQtArrangement import _STROKE, HANDLE, RESIZE, _grip_strokes, _Overlay, _rect
@@ -1067,6 +1067,45 @@ class TestArrangePlots(unittest.TestCase):
                 self.app.processEvents()
                 self.assertEqual(_titles(canvas), [['0.0', None, '2.0']])
                 self.assertEqual(self._drawn_count(qt_canvas), 2)
+
+    def test_a_plot_with_a_slider_is_removed_and_undo_brings_it_back_with_its_slider(self):
+        # With the time shared, the views given back after the removal included that of the plot removed, whose
+        # slider was gone: the removal stopped half done, with nothing to undo.
+        for backend in BACKENDS:
+            with self.subTest(backend):
+                _close_windows_left_shown()
+                canvas = _canvas((2,), empty=((1, 0),))
+                canvas.plots[0].pop()
+                # Its times are those of the X of the other plot, so that both share the time.
+                frames = np.linspace(0.0, 9.0, 40)
+                x_axis = LinearAxis()
+                x_axis.original_begin, x_axis.original_end = x_axis.begin, x_axis.end = frames[0], frames[-1]
+                slider_plot = PlotXYWithSlider(plot_title='1.0', row=2, col=1, axes=[x_axis, [LinearAxis()]])
+                signal = SignalXY(label='waveform', uid='1.0')
+                signal.set_data([frames, np.outer(np.arange(40, dtype=float), np.ones(40)), frames])
+                slider_plot.add_signal(signal)
+                canvas.add_plot(slider_plot, 0)
+                canvas.shared_x_axis = True
+                qt_canvas = IplotQtCanvasFactory.new(backend, canvas=canvas)
+                self.addCleanup(_destroy, qt_canvas)
+                self.addCleanup(qt_canvas.close)
+                qt_canvas.resize(800, 900)
+                qt_canvas.show()
+                self.app.processEvents()
+                arranged = []
+                qt_canvas.plotsArranged.connect(arranged.append)
+
+                qt_canvas.remove_plot(slider_plot)
+                self.app.processEvents()
+                self.assertEqual(_titles(canvas), [['0.0']])
+                self.assertEqual(arranged[-1], [(layout.Slot(1, 0), None)])
+                self.assertEqual(qt_canvas.get_next_undo_cmd_name(), 'Remove plot')
+
+                qt_canvas.undo()
+                self.app.processEvents()
+                self.assertIs(canvas.plots[0][1], slider_plot)
+                self.assertTrue(qt_canvas._parser._plot_impl_plot_lut.get(id(slider_plot)))
+                self.assertIsNotNone(slider_plot.slider)
 
     def _heights(self, qt_canvas, canvas) -> dict:
         """The height of the cell each plot is drawn in by pyqtgraph, in pixels, by its title."""
