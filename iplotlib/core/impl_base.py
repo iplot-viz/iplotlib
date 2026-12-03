@@ -2861,7 +2861,12 @@ class BackendParserBase(ABC):
 
         # Restore slider-specific limits, if the plot has one
         if isinstance(plot, PlotXYWithSlider) and self._pm.get_value(self.canvas, 'shared_x_axis'):
-            self.set_impl_plot_slider_limits(plot, *limits.sliders_ranges[0].get_limits())
+            if has_impl:
+                self.set_impl_plot_slider_limits(plot, *limits.sliders_ranges[0].get_limits())
+            else:
+                # Not drawn, as a plot removed from the canvas: its slider is gone, and the next one drawn starts
+                # from the range kept here.
+                plot.slider_last_min, plot.slider_last_max = limits.sliders_ranges[0].get_limits()
 
     def _impl_plot_of(self, limits: IplPlotViewLimits) -> Any:
         """The implementation plot of recorded limits, found from their signals; None for a plot the focus hides."""
