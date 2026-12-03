@@ -554,18 +554,19 @@ class PyQtGraphParser(BackendParserBase):
         self._cell_gl[(row, col)] = cell_gl
 
     def _size_empty_rows(self):
-        """Make each row of the grid that nothing takes ask for the height of the smallest plot drawn, as if it held
-        that plot: Qt gives a row that asks for no height more than its share, and the plots less, where matplotlib
-        gives every row the same share."""
+        """Make each row of the grid that no plot of its own takes, empty or only spanned by plots of more rows, ask for
+        the height of the smallest plot drawn, as if it held that plot: Qt gives such a row more than its share, and
+        the plots less, where matplotlib gives every row the same share."""
         grid = self.figure.ci
         pending = list(self._pending_cells.values())
-        plots = [cell for cell in self._cell_gl.values()
-                 if cell not in pending and len({row for row, _ in grid.items.get(cell, ())}) == 1]
-        smallest = min(plots, key=lambda cell: cell.effectiveSizeHint(Qt.SizeHint.PreferredSize).height(),
-                       default=None)
+        # Those of a single row, the places pending too: a row with one keeps asking for no height of its own.
+        cells = [cell for cell in self._cell_gl.values() if len({row for row, _ in grid.items.get(cell, ())}) == 1]
+        smallest = min((cell for cell in cells if cell not in pending),
+                       key=lambda cell: cell.effectiveSizeHint(Qt.SizeHint.PreferredSize).height(), default=None)
         first, rows = self._row_offset, getattr(self, '_grid_shape', (0, 0))[0]
         for row in range(max(grid.layout.rowCount(), first + rows)):
-            empty = smallest is not None and first <= row < first + rows and not grid.rows.get(row)
+            empty = smallest is not None and first <= row < first + rows and \
+                not any(cell in cells for cell in grid.rows.get(row, {}).values())
             minimum = smallest.effectiveSizeHint(Qt.SizeHint.MinimumSize).height() if empty else 0
             preferred = smallest.effectiveSizeHint(Qt.SizeHint.PreferredSize).height() if empty else 0
             grid.layout.setRowMinimumHeight(row, minimum)
