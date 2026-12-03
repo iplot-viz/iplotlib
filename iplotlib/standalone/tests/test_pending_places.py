@@ -85,15 +85,20 @@ def _pulse_pair() -> Canvas:
     return canvas
 
 
-def _slider_pair() -> Canvas:
-    """Two plots with a slider over the same frames, which move together."""
+def _slider_pair(ranged: bool = True, second_from: int = T0) -> Canvas:
+    """Two plots with a slider over the same frames, which move together. Unless `ranged`, an expression gives their X,
+    as for a waveform, and their X axes have no range until drawn, as MINT leaves them. The frames of the second start
+    at `second_from`."""
     canvas = Canvas(2, 1)
-    frames = (T0 + np.arange(40) * 10**9).astype(np.int64)
-    for k in range(2):
-        x_axis = LinearAxis(is_date=True)
-        x_axis.original_begin, x_axis.original_end = x_axis.begin, x_axis.end = int(frames[0]), int(frames[-1])
+    for k, start in enumerate((T0, second_from)):
+        frames = (start + np.arange(40) * 10**9).astype(np.int64)
+        x_axis = LinearAxis(is_date=ranged)
+        if ranged:
+            x_axis.original_begin, x_axis.original_end = x_axis.begin, x_axis.end = int(frames[0]), int(frames[-1])
         plot = PlotXYWithSlider(axes=[x_axis, [LinearAxis()]])
         signal = SignalXY(label=f"s{k}")
+        if not ranged:
+            signal.x_expr = 'np.arange(np.shape(${self}.data)[-1])'
         signal.set_data([frames, np.outer(np.arange(40, dtype=float), np.ones(40)) + k, frames])
         plot.add_signal(signal, stack=1)
         canvas.add_plot(plot, 0)
@@ -548,6 +553,25 @@ class PendingPlacesTest(unittest.TestCase):
                 self.app.processEvents()
 
                 self.assertEqual([plot.slider_last_val for plot in canvas.plots[0]], [7, 7])
+
+    def test_a_slider_whose_x_has_no_range_until_drawn_follows_the_one_it_moves_with(self):
+        for backend in BACKENDS:
+            for second_from, followed in ((T0, 7), (T0 + 24 * HOUR, 0)):
+                with self.subTest(backend=backend, followed=bool(followed)):
+                    canvas = _slider_pair(ranged=False, second_from=second_from)
+                    qt_canvas = self._qt_canvas(backend, canvas, _places(canvas))
+                    first, second = canvas.plots[0]
+                    qt_canvas.draw_plot(first)
+
+                    if backend == 'pyqt':
+                        first.slider.setValue(7)
+                    else:
+                        first.slider.set_val(7)
+                    qt_canvas.draw_plot(second)
+                    self.app.processEvents()
+
+                    self.assertEqual([plot.slider_last_val for plot in canvas.plots[0]], [7, followed])
+                    self.assertEqual(self._pending_shown(qt_canvas), set())
 
     def test_a_zoom_whose_gesture_lasts_until_a_plot_it_moves_is_drawn_can_be_undone(self):
         for backend in BACKENDS:

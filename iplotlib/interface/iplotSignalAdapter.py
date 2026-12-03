@@ -662,9 +662,12 @@ class IplotSignalAdapter(ProcessingSignal):
         self.y_data = self.truncate_to_target(self.y_data, self.x_data,
                                               source_label='y', target_label='x')
 
-        # 3. Fix x-z shape mismatch.
-        self.z_data = self.truncate_to_target(self.z_data, self.x_data,
-                                              source_label='z', target_label='x')
+        # 3. Fix x-z shape mismatch. A z with a value per row of a 2D y, as the times of the frames of a waveform, goes
+        # with those rows and not with x.
+        if not (np.ndim(self.y_data) == 2 and self.z_data is not None and np.ndim(self.z_data) == 1
+                and len(self.z_data) == np.shape(self.y_data)[0]):
+            self.z_data = self.truncate_to_target(self.z_data, self.x_data,
+                                                  source_label='z', target_label='x')
 
         # 3b. Align envelope avg buffer to x_data for the minimap snapshot guard below.
         if getattr(self, 'envelope', False) and len(self.data_store) >= 4:
