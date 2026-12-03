@@ -293,6 +293,18 @@ class StatusPointsTest(unittest.TestCase):
                 s.set_proc_success()
                 self.assertEqual(str(s.status_info), f"Success|{100 * lines} points")
 
+    def test_a_waveform_counts_the_samples_of_all_its_times_and_says_both(self):
+        # As a slider plots it: a line along X per time, its x the index of the samples of each.
+        times, samples = 5, 40
+        s = SignalXY(label="waveform", x_expr='np.arange(np.shape(${self}.data)[-1])', z_expr='${self}.time')
+        s.set_data([np.arange(times) * 1e9, np.ones((times, samples))])
+        s.x_data, s.y_data, s.z_data = np.arange(samples), np.ones((times, samples)), np.arange(times) * 1e9
+        s.set_proc_success()
+        self.assertEqual(s.status_info.num_points, times * samples)
+        self.assertEqual(str(s.status_info), f"Success|{times * samples} points ({times} × {samples})")
+        s.set_proc_fail("x failed")
+        self.assertNotIn("×", str(s.status_info))
+
     def test_a_contour_counts_its_points_as_before(self):
         x = np.array([0.0, 1.0, 2.0])
         y = np.array([0.0, 1.0])
