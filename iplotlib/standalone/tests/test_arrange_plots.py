@@ -1121,16 +1121,38 @@ class TestArrangePlots(unittest.TestCase):
         for title in laid_out:
             self.assertAlmostEqual(laid_out[title], four[title], delta=1)
 
-    def test_in_pyqtgraph_a_canvas_with_no_empty_row_is_laid_out_as_before(self):
-        # The rows of plots ask for no height of their own, those a plot spans too: the plots keep the height
-        # pyqtgraph gives them.
+    def test_in_pyqtgraph_a_row_only_spanned_by_a_plot_is_as_tall_as_a_row_of_a_plot(self):
+        # The plot removed beside one that spans its row leaves that row to the span alone: as in matplotlib, the plots
+        # keep the height they have with the row full, also when the canvas is drawn with the row left so.
+        canvas, qt_canvas, _, _ = self._qt_canvas('pyqt', columns=(3, 1))
+        _plot(canvas, '0.1').row_span = 2
+        qt_canvas.set_canvas(canvas)
+        self.app.processEvents()
+        full = self._heights(qt_canvas, canvas)
+        qt_canvas.remove_plot(_plot(canvas, '1.0'))
+        self.app.processEvents()
+        removed = self._heights(qt_canvas, canvas)
+        canvas, qt_canvas, _, _ = self._qt_canvas('pyqt', columns=(3, 1), empty=[(1, 0)])
+        _plot(canvas, '0.1').row_span = 2
+        qt_canvas.set_canvas(canvas)
+        self.app.processEvents()
+        drawn = self._heights(qt_canvas, canvas)
+
+        self.assertEqual(set(removed), {'0.0', '2.0', '0.1'})
+        for title in removed:
+            self.assertAlmostEqual(removed[title], full[title], delta=1)
+            self.assertAlmostEqual(drawn[title], full[title], delta=1)
+
+    def test_in_pyqtgraph_a_canvas_with_a_plot_in_each_row_is_laid_out_as_before(self):
+        # The rows ask for no height of their own when each has a plot of its own, beside one that spans them: the
+        # plots keep the height pyqtgraph gives them.
         from iplotlib.impl.pyqtgraph.pyQtGraphCanvas import PyQtGraphParser
         heights = []
         for sized in (True, False):
             with nullcontext() if sized else patch.object(PyQtGraphParser, '_size_empty_rows', lambda parser: None):
-                canvas, qt_canvas, _, _ = self._qt_canvas('pyqt', columns=(3, 1), empty=[(1, 0)])
-                _plot(canvas, '0.0').row_span = 2
-                _add_stack(_plot(canvas, '0.1'))
+                canvas, qt_canvas, _, _ = self._qt_canvas('pyqt', columns=(3, 1))
+                _plot(canvas, '0.1').row_span = 3
+                _add_stack(_plot(canvas, '1.0'))
                 qt_canvas.set_canvas(canvas)
                 self.app.processEvents()
                 heights.append(self._heights(qt_canvas, canvas))
