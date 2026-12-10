@@ -1720,7 +1720,7 @@ class BackendParserBase(ABC):
                     x_begin, x_end = min(np.min(cur_data).item(), begin), max(np.max(cur_data).item(), end)
                     axis.set_limits(x_begin, x_end, 'current')
                 else:
-                    if signal.envelope > 0 and ax_idx == 1:
+                    if signal.envelope and ax_idx == 1:
                         # Envelope case Y axis
                         y_min = signal.data_store[1]
                         y_max = signal.data_store[2]
