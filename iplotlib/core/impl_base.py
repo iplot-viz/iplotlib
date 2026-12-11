@@ -1726,7 +1726,9 @@ class BackendParserBase(ABC):
                         y_max = signal.data_store[2]
                         y_min = y_min[~np.isnan(y_min)]
                         y_max = y_max[~np.isnan(y_max)]
-                        data = np.array([np.min(y_min).item(), np.max(y_max).item()])
+                        # An envelope that read nothing has no range, as a signal without samples (see below).
+                        data = np.array([np.min(y_min).item(), np.max(y_max).item()]) if len(y_min) and len(y_max) \
+                            else np.array([])
                     else:
                         data = signal.x_data if ax_idx == 0 else signal.y_data
             else:
