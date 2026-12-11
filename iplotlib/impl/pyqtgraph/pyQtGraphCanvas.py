@@ -2254,8 +2254,13 @@ class PyQtGraphParser(BackendParserBase):
         reset_rows = max(lay.rowCount(), prev_total_rows, new_total_rows)
         reset_cols = max(lay.columnCount(), prev_cols, cols)
 
+        # The heights _size_empty_rows gave too: rowCount() leaves out the empty rows at the end of the grid, so those of
+        # a grid of more rows would keep theirs below this one, and the space after each.
         for r in range(reset_rows):
             lay.setRowStretchFactor(r, 0)
+            lay.setRowMinimumHeight(r, 0)
+            lay.setRowPreferredHeight(r, 0)
+            lay.setRowSpacing(r, lay.verticalSpacing() if r < new_total_rows - 1 else 0)
         for c in range(reset_cols):
             lay.setColumnStretchFactor(c, 0)
 

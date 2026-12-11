@@ -1182,6 +1182,27 @@ class TestArrangePlots(unittest.TestCase):
             self.assertAlmostEqual(removed[title], full[title], delta=1)
             self.assertAlmostEqual(drawn[title], full[title], delta=1)
 
+    def test_in_pyqtgraph_the_empty_rows_a_grid_of_fewer_rows_leaves_take_no_height(self):
+        # A plot laid out on three rows, then on one, and drawn again: the empty rows gone from below it leave it the
+        # whole height it had before, and on three rows again it is as tall as the first time.
+        canvas, qt_canvas, _, _ = self._qt_canvas('pyqt', columns=(1,))
+        whole = self._heights(qt_canvas, canvas)
+        qt_canvas.lay_out(3, 1)
+        self.app.processEvents()
+        third = self._heights(qt_canvas, canvas)
+        qt_canvas.lay_out(1, 1)
+        self.app.processEvents()
+        laid_out = self._heights(qt_canvas, canvas)
+        qt_canvas.set_canvas(canvas)
+        self.app.processEvents()
+        drawn = self._heights(qt_canvas, canvas)
+        qt_canvas.lay_out(3, 1)
+        self.app.processEvents()
+
+        self.assertAlmostEqual(laid_out['0.0'], whole['0.0'], delta=1)
+        self.assertAlmostEqual(drawn['0.0'], whole['0.0'], delta=1)
+        self.assertAlmostEqual(self._heights(qt_canvas, canvas)['0.0'], third['0.0'], delta=1)
+
     def test_in_pyqtgraph_a_canvas_with_a_plot_in_each_row_is_laid_out_as_before(self):
         # The rows ask for no height of their own when each has a plot of its own, beside one that spans them: the
         # plots keep the height pyqtgraph gives them.
