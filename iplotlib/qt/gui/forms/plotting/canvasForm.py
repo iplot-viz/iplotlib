@@ -46,13 +46,17 @@ class CanvasForm(IplotPreferencesForm):
              "widget": self.create_checkbox()},
             {"label": "Auto scale", "property": "autoscale",
              "widget": self.create_checkbox()},
-            {"label": "Log scale", "property": "log_scale",
-             "widget": self.create_checkbox()},
+            {"label": "Y min value", "property": "canvas_begin",
+             "widget": self.create_lineedit()},
+            {"label": "Y max value", "property": "canvas_end",
+             "widget": self.create_lineedit()},
             {"label": "Grid", "property": "grid",
+             "widget": self.create_checkbox()},
+            {"label": "Grid spacing label", "property": "grid_spacing_label",
              "widget": self.create_checkbox()},
             {"label": "Show all ticks", "property": "ticks_position",
              "widget": self.create_checkbox()},
-            {"label": "Number of ticks and labels", "property": "tick_number",
+            {"label": "Number of ticks and labels [minimum]", "property": "tick_number",
              "widget": self.default_ticknumber_widget()},
             {"label": "Background color", "property": "background_color", "widget": ColorPicker("background_color")},
             {"label": "Legend", "property": "legend",
@@ -79,6 +83,8 @@ class CanvasForm(IplotPreferencesForm):
              "widget": self.default_markersize_widget()},
             {"label": "Line Path", "property": "step",
              "widget": self.default_linepath_widget()},
+            {"label": "Vertical lines", "property": "vertical_lines",
+             "widget": self.default_vertical_lines_widget()},
             {"label": "Focus all plots in stack", "property": "full_mode_all_stack", "widget": self.create_checkbox()},
             {"label": "Contour Levels", "property": "contour_levels",
              "widget": self.default_contour_levels_widget()},
@@ -101,9 +107,14 @@ class CanvasForm(IplotPreferencesForm):
 
     def get_canvas_properties(self):
         # Get the current canvas properties and returns them as a dictionary
+        # get_raw_value, not get_value: these are written back to
+        # default_properties.json, and persisting display-scaled sizes would
+        # bake the current screen's factor into the configuration, then scale
+        # it again on the next run.
         canvas_properties = {
-            field["property"]: self._pm.get_value(self.widgetModel.data(QModelIndex(), BeanItemModel.PyObjectRole),
-                                                  field["property"]) for field in self.fields}
+            field["property"]: self._pm.get_raw_value(self.widgetModel.data(QModelIndex(),
+                                                                            BeanItemModel.PyObjectRole),
+                                                      field["property"]) for field in self.fields}
 
         extra_properties = {
             "autoscale": True,
@@ -123,9 +134,14 @@ class CanvasForm(IplotPreferencesForm):
         # Define file path
         file_name = path / "default_properties.json"
 
+        # Carry over configuration keys that are not exposed as form fields
+        # (the ui_scale_* family), otherwise exporting preferences drops them.
+        exported = dict(self._pm.default) if isinstance(self._pm.default, dict) else {}
+        exported.update(self.get_canvas_properties())
+
         try:
             with file_name.open(mode="w", encoding="utf-8") as f:
-                json.dump(self.get_canvas_properties(), f, ensure_ascii=False, indent=4)
+                json.dump(exported, f, ensure_ascii=False, indent=4)
                 logger.info(f"Default Canvas preferences updated")
         except Exception as e:
             logger.error(f"Error exporting Canvas preferences: {e}")

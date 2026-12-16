@@ -55,11 +55,11 @@ class Axis:
         self.font_color = Axis.font_color
         self.tick_number = Axis.tick_number
 
-    def merge(self, old_axis: 'Axis'):
-        self.label = old_axis.label
-        self.font_size = old_axis.font_size
-        self.font_color = old_axis.font_color
-        self.tick_number = old_axis.tick_number
+    def merge(self, old_axis: dict):
+        self.label = old_axis['label']
+        self.font_size = old_axis['font_size']
+        self.font_color = old_axis['font_color']
+        self.tick_number = old_axis['tick_number']
 
 
 @dataclass
@@ -83,6 +83,7 @@ class RangeAxis(Axis):
     original_end: any = None
     begin: any = None
     end: any = None
+    limits_changed: bool = False
 
     def get_limits(self, which: str = 'current') -> tuple:
         """
@@ -113,6 +114,14 @@ class RangeAxis(Axis):
         Reset begin and end.
         """
         super().reset_preferences()
+        self.limits_changed = RangeAxis.limits_changed
+
+    def merge(self, old_axis: dict):
+        super().merge(old_axis)
+        self.limits_changed = old_axis['limits_changed']
+        if self.limits_changed:
+            self.begin = old_axis['begin']
+            self.end = old_axis['end']
 
 
 @dataclass

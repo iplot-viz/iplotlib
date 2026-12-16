@@ -4,16 +4,17 @@ This module defines the `Canvas` object.
 
 # Changelog:
 #   Jan 2023:   -Added legend position and layout properties [Alberto Luengo]
-import numpy as np
+
 from abc import ABC
 from dataclasses import dataclass
 from typing import List, Union, Dict
 
 from iplotLogging import setupLogger
 from iplotlib.core.persistence import JSONExporter
-from iplotlib.core.plot import Plot, PlotXY, PlotContour, PlotXYWithSlider
+from iplotlib.core.plot import Plot, PlotXY, PlotContour, PlotXYWithSlider, PlotContourWithSlider
 from iplotlib.core.signal import Signal
 import pandas as pd
+import weakref
 
 logger = setupLogger.get_logger(__name__)
 
@@ -41,6 +42,11 @@ class Canvas(ABC):
     cols : int
         Number of columns in the grid. If specified the space for this number of columns should be reserved when
         rendering canvas since some plots may be empty
+    layout_rows : int
+        Rows of the grid chosen with the Layout tool (see iplotlib.core.layout.laid_out): the grid keeps at least
+        that many, the empty ones too. None when none was chosen
+    layout_cols : int
+        Columns of the grid chosen with the Layout tool, as layout_rows
     title : str
         It is shown above the canvas grid centered horizontally
     round_hour : bool
@@ -80,6 +86,9 @@ class Canvas(ABC):
         only one of the subplots
     auto_refresh : int
         Auto redraw canvas every X seconds
+    show_minimap : bool
+        Show a mini-map below the main plot. Only valid with a single visible plot
+        and while not streaming.
     _type : str
         type of the canvas
     max_diff: int
@@ -93,9 +102,11 @@ class Canvas(ABC):
     MOUSE_MODE_PAN = 'MM_PAN'
     MOUSE_MODE_ZOOM = 'MM_ZOOM'
     MOUSE_MODE_DIST = 'MM_DIST'
-    MOUSE_MODE_MARKER = 'MM_MARKER'
+    MOUSE_MODE_RULER = 'MM_RULER'
     rows: int = 1
     cols: int = 1
+    layout_rows: int = None
+    layout_cols: int = None
     title: str = None
     ticks_position: bool = None
     mouse_mode: str = MOUSE_MODE_SELECT
@@ -114,6 +125,7 @@ class Canvas(ABC):
     shared_x_axis: bool = None
     full_mode_all_stack: bool = None
     auto_refresh: int = 0
+    show_minimap: bool = False
     undo_redo: bool = False
     max_diff: int = None
     _type: str = None
@@ -122,34 +134,38 @@ class Canvas(ABC):
     background_color: str = None
     tick_number: int = None
     round_hour: bool = None
-    log_scale: bool = None
     line_style: str = None
     line_size: int = None
     marker: str = None
     marker_size: int = None
     step: str = None
+    vertical_lines: str = None
     legend: bool = None
     legend_position: str = None
     legend_layout: str = None
     grid: bool = None
+    grid_spacing_label: bool = None
     autoscale: bool = None
     contour_filled: bool = None
     legend_format: str = None
     equivalent_units: bool = None
     color_map: str = None
     contour_levels: int = None
+    canvas_begin: any = None
+    canvas_end: any = None
 
     def __post_init__(self):
         self._type = self.__class__.__module__ + '.' + self.__class__.__qualname__
         if self.plots is None:
             self.plots = [[] for _ in range(self.cols)]
+        self._minimap_baseline_x_range = None
 
     def add_plot(self, plot, col=0):
         """
         Add a plot to this canvas.
         """
         if plot:
-            plot.parent = self
+            plot.parent = weakref.ref(self)
         if col >= len(self.plots):
             raise Exception("Cannot add plot to column {}: Canvas has only {} column(s)".format(col, len(self.plots)))
         if len(self.plots[col]) >= self.rows:
@@ -203,22 +219,25 @@ class Canvas(ABC):
         self.font_color = Canvas.font_color
         self.background_color = Canvas.background_color
         self.tick_number = Canvas.tick_number
-        self.log_scale = Canvas.log_scale
         self.line_style = Canvas.line_style
         self.line_size = Canvas.line_size
         self.marker = Canvas.marker
         self.marker_size = Canvas.marker_size
         self.step = Canvas.step
+        self.vertical_lines = Canvas.vertical_lines
         self.legend = Canvas.legend
         self.legend_position = Canvas.legend_position
         self.legend_layout = Canvas.legend_layout
         self.grid = Canvas.grid
+        self.grid_spacing_label = Canvas.grid_spacing_label
         self.autoscale = Canvas.autoscale
         self.contour_filled = Canvas.contour_filled
         self.legend_format = Canvas.legend_format
         self.equivalent_units = Canvas.equivalent_units
         self.color_map = Canvas.color_map
         self.contour_levels = Canvas.contour_levels
+        self.canvas_begin = Canvas.canvas_begin
+        self.canvas_end = Canvas.canvas_end
         # Specific attributes
         self.title = Canvas.title
         self.shared_x_axis = Canvas.shared_x_axis
@@ -231,6 +250,7 @@ class Canvas(ABC):
         self.full_mode_all_stack = Canvas.full_mode_all_stack
         self.focus_plot = Canvas.focus_plot
         self.max_diff = Canvas.max_diff
+        self.show_minimap = Canvas.show_minimap
 
         for _, col in enumerate(self.plots):
             for _, plot in enumerate(col):
@@ -241,149 +261,168 @@ class Canvas(ABC):
                 else:
                     continue
 
-    def merge(self, old_canvas: 'Canvas'):
+    def merge(self, old_canvas: dict):
         """
         Reset the preferences to default values.
         """
 
         # Propagated attributes
-        self.font_size = old_canvas.font_size
-        self.font_color = old_canvas.font_color
-        self.background_color = old_canvas.background_color
-        self.tick_number = old_canvas.tick_number
-        self.log_scale = old_canvas.log_scale
-        self.line_style = old_canvas.line_style
-        self.line_size = old_canvas.line_size
-        self.marker = old_canvas.marker
-        self.marker_size = old_canvas.marker_size
-        self.step = old_canvas.step
-        self.legend = old_canvas.legend
-        self.legend_position = old_canvas.legend_position
-        self.legend_layout = old_canvas.legend_layout
-        self.grid = old_canvas.grid
-        self.autoscale = old_canvas.autoscale
-        self.contour_filled = old_canvas.contour_filled
-        self.legend_format = old_canvas.legend_format
-        self.equivalent_units = old_canvas.equivalent_units
-        self.color_map = old_canvas.color_map
-        self.contour_levels = old_canvas.contour_levels
+        self.font_size = old_canvas['font_size']
+        self.font_color = old_canvas['font_color']
+        self.background_color = old_canvas['background_color']
+        self.tick_number = old_canvas['tick_number']
+        self.line_style = old_canvas['line_style']
+        self.line_size = old_canvas['line_size']
+        self.marker = old_canvas['marker']
+        self.marker_size = old_canvas['marker_size']
+        self.step = old_canvas['step']
+        self.vertical_lines = old_canvas.get('vertical_lines', Canvas.vertical_lines)
+        self.legend = old_canvas['legend']
+        self.legend_position = old_canvas['legend_position']
+        self.legend_layout = old_canvas['legend_layout']
+        self.grid = old_canvas['grid']
+        self.grid_spacing_label = old_canvas.get('grid_spacing_label', None)
+        self.autoscale = old_canvas['autoscale']
+        self.contour_filled = old_canvas['contour_filled']
+        self.legend_format = old_canvas['legend_format']
+        self.equivalent_units = old_canvas['equivalent_units']
+        self.color_map = old_canvas['color_map']
+        self.contour_levels = old_canvas['contour_levels']
+        self.canvas_begin = old_canvas['canvas_begin']
+        self.canvas_end = old_canvas['canvas_end']
         # Specific attributes
-        self.title = old_canvas.title
-        self.shared_x_axis = old_canvas.shared_x_axis
-        self.round_hour = old_canvas.round_hour
-        self.ticks_position = old_canvas.ticks_position
-        self.enable_x_label_crosshair = old_canvas.enable_x_label_crosshair
-        self.enable_y_label_crosshair = old_canvas.enable_y_label_crosshair
-        self.enable_val_label_crosshair = old_canvas.enable_val_label_crosshair
-        self.crosshair_color = old_canvas.crosshair_color
-        self.full_mode_all_stack = old_canvas.full_mode_all_stack
-        self.focus_plot = old_canvas.focus_plot
-        self.max_diff = old_canvas.max_diff
+        self.title = old_canvas['title']
+        self.shared_x_axis = old_canvas['shared_x_axis']
+        self.round_hour = old_canvas['round_hour']
+        self.ticks_position = old_canvas['ticks_position']
+        self.enable_x_label_crosshair = old_canvas['enable_x_label_crosshair']
+        self.enable_y_label_crosshair = old_canvas['enable_y_label_crosshair']
+        self.enable_val_label_crosshair = old_canvas['enable_val_label_crosshair']
+        self.crosshair_color = old_canvas['crosshair_color']
+        self.full_mode_all_stack = old_canvas['full_mode_all_stack']
+        self.focus_plot = old_canvas['focus_plot']
+        self.max_diff = old_canvas['max_diff']
+        self.show_minimap = old_canvas.get('show_minimap', False)
 
+        map_old_signals = self._old_signals(old_canvas)
         for idxColumn, columns in enumerate(self.plots):
             for idxPlot, plot in enumerate(columns):
-                if plot and idxColumn < len(old_canvas.plots) and idxPlot < len(old_canvas.plots[idxColumn]):
-                    # Found matching plot
-                    old_plot = old_canvas.plots[idxColumn][idxPlot]
-                    if not old_plot:
-                        continue
+                if plot:
+                    self._merge_plot(plot, idxColumn, idxPlot, old_canvas, map_old_signals)
 
-                    if type(plot) is type(old_plot):
-                        plot.merge(old_plot)
-                    else:
-                        # Handle when it is a plot of a different type.
-                        # Simplest way: Warning that a plot has been drawn where before there was a plot of a
-                        # different type, therefore, the properties cannot be kept to make a merge. In this way,
-                        # the new plot is drawn with its default properties.
-                        logger.warning("Merge with different type of plots")
+    def merge_plot(self, plot: Plot, column: int, row: int, old_canvas: dict):
+        """Merge into `plot`, at (column, row) of the plots, the properties of the plot at the same place of
+        `old_canvas`, and into its signals those of the same signals in `old_canvas`, wherever they were: what merge()
+        does for each plot, for a plot added once the others are merged."""
+        self._merge_plot(plot, column, row, old_canvas, self._old_signals(old_canvas))
 
-        # Gather all old signals into a map with uid as key
-        def compute_signal_uniqkey(computed_signal: Signal):
-            # Consider signal is same if it has the same row uid, name
-            signal_key = computed_signal.uid + ";" + computed_signal.name
-            return signal_key
+    @staticmethod
+    def _signal_key(computed_signal: Union[Signal, dict]) -> str:
+        # Consider signal is same if it has the same row uid, name
+        if isinstance(computed_signal, Signal):
+            return computed_signal.uid + ";" + computed_signal.name
+        return computed_signal['uid'] + ";" + computed_signal['name']
 
-        map_old_signals: Dict[str, Signal] = {}
-        for columns in old_canvas.plots:
+    @staticmethod
+    def _old_signals(old_canvas: dict) -> Dict[str, dict]:
+        """The signals of `old_canvas`, by _signal_key()."""
+        map_old_signals: Dict[str, dict] = {}
+        for columns in old_canvas['plots']:
             for old_plot in columns:
                 if not old_plot:
                     continue
-                for old_signals in old_plot.signals.values():
+                for old_signals in old_plot['signals'].values():
                     for old_signal in old_signals:
-                        key = compute_signal_uniqkey(old_signal)
-                        map_old_signals[key] = old_signal
+                        map_old_signals[Canvas._signal_key(old_signal)] = old_signal
+        return map_old_signals
 
-        # Merge signals at canvas level to handle move between plots
+    @staticmethod
+    def _merge_plot(plot: Plot, column: int, row: int, old_canvas: dict, map_old_signals: Dict[str, dict]):
+        if column < len(old_canvas['plots']) and row < len(old_canvas['plots'][column]):
+            # Found matching plot
+            old_plot_properties = old_canvas['plots'][column][row]
+            if old_plot_properties:
+                if type(plot).__name__ == old_plot_properties['_type'].split(".")[-1]:
+                    plot.merge(old_plot_properties)
+                else:
+                    # Handle when it is a plot of a different type.
+                    # Simplest way: Warning that a plot has been drawn where before there was a plot of a
+                    # different type, therefore, the properties cannot be kept to make a merge. In this way,
+                    # the new plot is drawn with its default properties.
+                    logger.warning("Merge with different type of plots")
+
+        # Signals are merged by their key, not their place, to handle moves between plots.
+        for signals in plot.signals.values():
+            for signal in signals:
+                key = Canvas._signal_key(signal)
+                if key in map_old_signals:
+                    signal.merge(map_old_signals[key])
+
+    def is_minimap_eligible(self) -> bool:
+        # The mini-map is a frozen overview of the window captured at draw time. A
+        # streaming x-axis keeps moving past that window and its data snapshot is
+        # never refreshed, so there is nothing meaningful left to show.
+        if self.streaming:
+            return False
+        target = self.get_minimap_target_plot()
+        if target is None:
+            return False
+        return isinstance(target, PlotXY) and not isinstance(target, PlotXYWithSlider)
+
+    def get_minimap_target_plot(self):
+        if self.focus_plot is not None:
+            return self.focus_plot
+        visible = [p for col in self.plots for p in col if p is not None]
+        if len(visible) != 1:
+            return None
+        return visible[0]
+
+    def snapshot_minimap_baseline(self, x_min, x_max) -> None:
+        if x_min is None or x_max is None:
+            self._minimap_baseline_x_range = None
+            return
+        self._minimap_baseline_x_range = (x_min, x_max)
+
+    def get_minimap_baseline(self):
+        return self._minimap_baseline_x_range
+
+    def invalidate_minimap_snapshots(self) -> None:
         for columns in self.plots:
             for plot in columns:
-                if plot:
-                    for signals in plot.signals.values():
-                        for signal in signals:
-                            key = compute_signal_uniqkey(signal)
-                            if key in map_old_signals:
-                                signal.merge(map_old_signals[key])
+                if not plot:
+                    continue
+                for signals in plot.signals.values():
+                    for signal in signals:
+                        clear = getattr(signal, 'clear_minimap_snapshot', None)
+                        if clear is not None:
+                            clear()
 
-    def get_signals_as_csv(self):
+    def get_signals_as_csv(self, progress_callback=None):
+        """
+        Serialize the signals of the exported plots to CSV.
+
+        If given, `progress_callback` is invoked as each signal starts being
+        processed with (index, total, signal name), index being 1-based.
+        """
         x = pd.DataFrame()
         focus_plot = self.focus_plot
-        for c, column in enumerate(self.plots):
-            for r, row in enumerate(column):
-                if row and (not focus_plot or row == focus_plot):
-                    for p, plot in enumerate(row.signals.values()):
-                        for s, pl_signal in enumerate(plot):
-                            col_name = f"plot{r + 1}.{c + 1}"
-                            if len(row.signals) > 1:
-                                col_name += f".{p + 1}"
-                            if pl_signal.alias:
-                                col_name += f"_{pl_signal.alias}"
-                            else:
-                                col_name += f"_{pl_signal.name}"
+        exported_plots = [(r, c, row)
+                          for c, column in enumerate(self.plots)
+                          for r, row in enumerate(column)
+                          if row and not (focus_plot and row != focus_plot)]
 
-                            # Refresh limits
-                            # Now when using pulses, if no start time or end time are specified, the default is set to
-                            # 0 and None respectively. For that reason, it is necessary to check the ts_end of the
-                            # different signals and create the mask depending on the circumstances.
-                            if isinstance(row, PlotXYWithSlider):
-                                timerange = pl_signal.time
-                                y_data = pl_signal.y_data
-                            else:
-                                if pl_signal.ts_end is None:
-                                    mask = pl_signal.x_data >= pl_signal.ts_start
-                                else:
-                                    mask = (pl_signal.x_data >= pl_signal.ts_start) & (
-                                            pl_signal.x_data <= pl_signal.ts_end)
-                                timerange = pl_signal.x_data[mask]
-                                y_data = pl_signal.y_data[mask]
+        per_signal = None
+        if progress_callback is not None:
+            total = sum(len(signals) for _, _, plot in exported_plots for signals in plot.signals.values())
+            counter = 0
 
-                            # Check min and max dates
-                            if timerange.size > 0 and bool(min(timerange) > (1 << 53) and
-                                                           max(timerange) < pd.Timestamp.max.value):
-                                timestamps = [pd.Timestamp(value) for value in timerange]
-                                format_ts = [ts.strftime("%Y-%m-%dT%H:%M:%S.%f") + "{:03d}".format(ts.nanosecond) + "Z"
-                                             for ts in timestamps]
-                            else:
-                                format_ts = timerange
+            def per_signal(name):
+                nonlocal counter
+                counter += 1
+                progress_callback(counter, total, name)
 
-                            if pl_signal.envelope:
-                                result = []
-                                for i in range(len(pl_signal.y_data)):
-                                    min_values = pl_signal.y_data[i]
-                                    max_values = pl_signal.z_data[i]
-                                    avg_values = pl_signal.data_store[3][i]
-                                    result.append(f"({min_values};{avg_values};{max_values})")
-                                x[f"{col_name}.time"] = pd.Series(format_ts, name=f"{col_name}.time")
-                                x[f"{col_name}.data"] = pd.Series(result, name=f"{col_name}.data")
-                            else:
-                                timeframe = pd.Series(format_ts, name=f"{col_name}.time")
-                                if np.isscalar(y_data[0])==False and len(y_data[0]) > 1:
-                                    dataframe = pd.DataFrame(y_data, columns=[f"{col_name}.data.{i}" for i in range(
-                                        len(y_data[0]))])  # we could use x data in header
-                                else:
-                                    dataframe = pd.DataFrame(y_data, columns=[f"{col_name}.data"])
-                                x = pd.concat([x, timeframe, dataframe], axis=1)
+        for r, c, row in exported_plots:
+            df = row.get_signals_as_df(r, c, progress_callback=per_signal)
+            x = pd.concat([x, df], axis=1)
+
         return x.to_csv(index=False)
-
-    def update_canvas_properties(self, properties: dict):
-        for property_name, value in properties.items():
-            if hasattr(self, property_name):
-                setattr(self, property_name, value)

@@ -1,4 +1,4 @@
-from typing import List
+from typing import List, Collection
 import numpy as np
 
 from matplotlib.axes import Axes as MPLAxes
@@ -8,10 +8,26 @@ from matplotlib.text import Annotation
 from matplotlib.widgets import Widget
 
 from iplotlib.core import SignalContour
-from iplotlib.core.impl_base import ImplementationPlotCacheTable
+from iplotlib.core.impl_base import ImplementationPlotCacheTable, line_samples
 from iplotLogging import setupLogger
 
 logger = setupLogger.get_logger(__name__)
+
+
+def get_values_from_line(lines, x_value):
+    """Nearest (x, y) sample of a signal line (or envelope pair, averaged) to *x_value*."""
+    if len(lines) == 1:
+        x, y = line_samples(lines[0]) or (lines[0].get_xdata(), lines[0].get_ydata())
+    else:
+        x = lines[0].get_xdata()
+        y = (lines[0].get_ydata() + lines[1].get_ydata()) / 2
+    ix = np.searchsorted(x, x_value)
+    if ix == len(x):
+        ix = len(x) - 1
+    # Either return values at index or values at index-1
+    if ix > 0 and abs(x[ix - 1] - x_value) < abs(x[ix] - x_value):
+        ix = ix - 1
+    return x[ix], y[ix]
 
 
 class IplotMultiCursor(Widget):
@@ -150,7 +166,7 @@ class IplotMultiCursor(Widget):
                                                           xycoords="data",  # xytext=(-200, 0),
                                                           verticalalignment="top", horizontalalignment="left",
                                                           **value_arrow_props)
-                            value_annotation.line = line
+                            value_annotation.line = line if isinstance(line, Collection) else [line]
                             ax.add_artist(value_annotation)
                             self.value_annotations.append(value_annotation)
 
@@ -194,23 +210,15 @@ class IplotMultiCursor(Widget):
 
         self._update()
         self.disconnect()
+        # Hidden, they would stay in their axes, and the next cursor adds its own.
+        for artist in self.x_arrows + self.y_arrows + self.value_annotations + self.v_lines + self.h_lines:
+            try:
+                artist.remove()
+            except (NotImplementedError, ValueError):
+                # Its axes were cleared already.
+                pass
 
     def on_move(self, event):
-        def get_values_from_line(lines, x_value):
-            if len(lines) == 1:
-                x, y = lines[0].get_xdata(), lines[0].get_ydata()
-            else:
-                x = lines[0].get_xdata()
-                y = (lines[0].get_ydata() + lines[1].get_ydata()) / 2
-            ix = np.searchsorted(x, x_value)
-            if ix == len(x):
-                ix = len(x) - 1
-
-            # Either return values at index or values at index-1
-            if ix > 0 and abs(x[ix - 1] - x_value) < abs(x[ix] - x_value):
-                ix = ix - 1
-            return x[ix], y[ix]
-
         if self.ignore(event):
             return
         if event.inaxes is None:
@@ -218,9 +226,25 @@ class IplotMultiCursor(Widget):
         if not self.canvas.widgetlock.available(self):
             return
         self.need_clear = True
+
+        # If active axis is a slider plot, use slider time for normal axes
+        slider_time = self._cache_table.get_slider_time(event.inaxes) if self._cache_table else None
+
+        effective_xdata = {}
+        for i, ax in enumerate(self.axes):
+            if slider_time is None:
+                effective_xdata[i] = event.xdata
+            else:
+                ci = self._cache_table.get_cache_item(ax)
+                iplot = ci.plot() if ci else None
+                if hasattr(iplot, 'slider') and iplot.slider is not None:
+                    effective_xdata[i] = event.xdata
+                else:
+                    effective_xdata[i] = self._cache_table.transform_value(ax, 0, slider_time, inverse=True)
+
         if self.vert_on:
-            for line in self.v_lines:
-                line.set_xdata([event.xdata])
+            for i, line in enumerate(self.v_lines):
+                line.set_xdata([effective_xdata[i]])
                 line.set_visible(True)
 
         if self.horiz_on:
@@ -229,11 +253,28 @@ class IplotMultiCursor(Widget):
                 line.set_visible(True)
 
         if self.x_label:
-            for arrow, ax in zip(self.x_arrows, self.axes):
+            for i, (arrow, ax) in enumerate(zip(self.x_arrows, self.axes)):
+                ci = self._cache_table.get_cache_item(ax)
+                ip = ci.plot()
+                is_last = True
+                for ax2 in self.axes:
+                    ci2 = self._cache_table.get_cache_item(ax2)
+                    ip2 = ci2.plot()
+                    if (getattr(ip2, "row", None) == getattr(ip, "row", None)
+                            and getattr(ip2, "col", None) == getattr(ip, "col", None)
+                            and ci2.stack_key > ci.stack_key):
+                        is_last = False
+                        break
+
+                if not is_last:
+                    arrow.set_visible(False)
+                    continue
+
+                xi = effective_xdata[i]
                 x_min, x_max = ax.get_xbound()
-                if x_min < event.xdata < x_max and ax.get_xaxis().get_visible():
-                    arrow.set_position((event.xdata, arrow.get_position()[1]))
-                    arrow.set_text(ax.format_xdata(event.xdata))
+                if x_min < xi < x_max and ax.get_xaxis().get_visible():
+                    arrow.set_position((xi, arrow.get_position()[1]))
+                    arrow.set_text(ax.format_xdata(xi))
                     arrow.set_visible(True)
                 else:
                     arrow.set_visible(False)
@@ -243,7 +284,12 @@ class IplotMultiCursor(Widget):
                 y_min, y_max = ax.get_ybound()
                 if y_min < event.ydata < y_max and ax.get_yaxis().get_visible():
                     arrow.set_position((arrow.get_position()[0], event.ydata))
-                    arrow.set_text(ax.format_ydata(event.ydata))
+                    # The tick formatter of a log axis labels only decades,
+                    # returning nothing in between; the cursor needs a value
+                    # at any position.
+                    fmt = ax.format_ydata if ax.get_yscale() == 'log' \
+                        else ax.yaxis.get_major_formatter()
+                    arrow.set_text(fmt(event.ydata))
                     arrow.set_visible(True)
                 else:
                     arrow.set_visible(False)
@@ -255,15 +301,16 @@ class IplotMultiCursor(Widget):
                     line = annotation.line
                     if line is not None and line[0].get_visible() and len(line[0].get_xdata()) > 0:
                         ax = annotation.axes
-
-                        xvalue = event.xdata
+                        ax_idx = self.axes.index(ax) if ax in self.axes else 0
+                        xvalue = effective_xdata.get(ax_idx, event.xdata)
                         values = get_values_from_line(line, xvalue)
                         logger.debug(F"Found {values} for xvalue: {xvalue}")
                         dx = abs(xvalue - values[0])
                         x_min, x_max = ax.get_xbound()
                         if dx < (x_max - x_min) * self.val_tolerance:
                             annotation.set_position(values)
-                            annotation.set_text(ax.format_ydata(values[1]))
+                            # 6 significant digits, like the pyqtgraph crosshair.
+                            annotation.set_text(f"{values[1]:.6g}")
                         else:
                             annotation.set_visible(False)
                     else:

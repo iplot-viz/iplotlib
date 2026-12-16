@@ -16,7 +16,7 @@ callable.
 # Author: Jaswant Sai Panchumarti
 
 from collections import deque
-from typing import Deque
+from typing import Deque, Optional
 from iplotlib.core.command import IplotCommand
 import iplotLogging.setupLogger as Sl
 
@@ -52,7 +52,8 @@ class HistoryManager:
         try:
             cmd = self._undo_stack.pop()  # type: IplotCommand
             cmd.undo()
-            if cmd.name == 'Zoom' or cmd.name == 'Select':
+            if cmd.name in ('Zoom', 'Select', 'Dist', 'Shift', 'Move plot', 'Resize plot', 'Layout', 'Unstack',
+                            'Remove plot'):
                 self._redo_stack.append(cmd)
             logger.debug(f"Undo {cmd.name}")
             logger.debug(f"UndoStack: {self._undo_stack}")
@@ -98,6 +99,12 @@ class HistoryManager:
         Return True if redo is possible.
         """
         return bool(self._redo_stack)
+
+    def get_next_undo_cmd(self) -> Optional[IplotCommand]:
+        """
+        Peek at the next undo command.
+        """
+        return self._undo_stack[-1] if self.can_undo() else None
 
     def get_next_undo_cmd_name(self) -> str:
         """

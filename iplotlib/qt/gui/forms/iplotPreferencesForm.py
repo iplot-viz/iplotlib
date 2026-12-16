@@ -25,6 +25,7 @@ class IplotPreferencesForm(QWidget):
     """
     onApply = Signal()
     onReset = Signal()
+    legendPositionChosen = Signal(object)  #: the object of the form, whose legend position the user picked
 
     def __init__(self, fields: Optional[List[dict]] = None, label: str = "Preferences",
                  parent: Optional[QWidget] = None,
@@ -49,7 +50,7 @@ class IplotPreferencesForm(QWidget):
         if label == 'Canvas':
             self.exportButton = QPushButton("Save preferences")
             self.exportButton.pressed.connect(self.export_canvas_preferences)
-        self._modifiedTime = time.time_ns()
+        self._modifiedTime = 0  # nothing modified yet
 
         vlayout = QVBoxLayout()
         self.setLayout(vlayout)
@@ -87,6 +88,9 @@ class IplotPreferencesForm(QWidget):
                 widget = bean.data(BeanItem.WidgetRole)
                 if isinstance(widget, QComboBox):
                     self.widgetMapper.addMapping(widget, i, b'currentIndex')
+                    if field.get('property') == 'legend_position':
+                        # Picked even where it already is: the value does not change, but the legend should go there.
+                        widget.activated.connect(lambda *_: self.legendPositionChosen.emit(self.source()))
                 elif isinstance(widget, ColorPicker):
                     self.widgetMapper.addMapping(widget, i, b'currentColor')
                 else:
@@ -113,12 +117,19 @@ class IplotPreferencesForm(QWidget):
         Set the python object that will be sourced by the data widgets.
         The python object should be an instance of the core iplotlib Canvas class for tthe sourcing mechanism to
         function.
-        The `QModelIndex` should've encapsulated a python object for the `Qt.UserRole`.
+        The `QModelIndex` should've encapsulated a python object for the `Qt.ItemDataRole.UserRole`.
         This encapsulation is done in :data:`~iplotlib.qt.gui.iplotQtCanvasAssembly.IplotQtCanvasAssembly.setCanvasData`
         """
         py_object = idx.data(Qt.ItemDataRole.UserRole)
+        # Showing another object changes none of its preferences: the form keeps when it was last modified.
+        modified = self._modifiedTime
         self.widgetModel.setData(QModelIndex(), py_object, BeanItemModel.PyObjectRole)
         self.widgetMapper.toFirst()
+        self._modifiedTime = modified
+
+    def source(self):
+        """The python object the form shows."""
+        return self.widgetModel.data(QModelIndex(), BeanItemModel.PyObjectRole)
 
     @Slot()
     def reset_prefs(self):
@@ -139,10 +150,12 @@ class IplotPreferencesForm(QWidget):
         widget = QSpinBox()
         # Override the wheelEvent method using a lambda function to ignore mouse wheel events
         widget.wheelEvent = lambda event: event.ignore()
-        if params.get("min"):
-            widget.setMinimum(params.get("min"))
-        if params.get("max"):
-            widget.setMaximum(params.get("max"))
+        # Membership rather than truthiness: `min=0` is falsy and was silently
+        # dropped, leaving the Qt default in place.
+        if "min" in params:
+            widget.setMinimum(params["min"])
+        if "max" in params:
+            widget.setMaximum(params["max"])
         return widget
 
     @staticmethod
@@ -173,32 +186,42 @@ class IplotPreferencesForm(QWidget):
 
     @staticmethod
     def default_fontsize_widget():
-        return IplotPreferencesForm.create_spinbox(min=0, max=15)
+        # 15 pt is not enough for a 4K panel that the session does not scale;
+        # min 1 rather than 0 so the text cannot be made invisible.
+        return IplotPreferencesForm.create_spinbox(min=1, max=48)
 
     @staticmethod
     def default_linesize_widget():
-        return IplotPreferencesForm.create_spinbox(min=0, max=20)
+        return IplotPreferencesForm.create_spinbox(min=1, max=20)
 
     @staticmethod
     def default_markersize_widget():
-        return IplotPreferencesForm.create_spinbox(min=0, max=10)
+        return IplotPreferencesForm.create_spinbox(min=1, max=20)
 
     @staticmethod
     def default_ticknumber_widget():
+        # The configured count is a minimum, so a conservative cap already
+        # allows dense displays; raising it needs overlap testing first.
         return IplotPreferencesForm.create_spinbox(min=1, max=7)
 
     @staticmethod
     def default_contour_levels_widget():
-        return IplotPreferencesForm.create_spinbox(min=1, max=10)
+        return IplotPreferencesForm.create_spinbox(min=1, max=1000)
 
     @staticmethod
     def default_canvas_max_diff():
-        return IplotPreferencesForm.create_spinbox(min=1, max=3600)
+        return IplotPreferencesForm.create_spinbox(min=1, max=7200)
 
     @staticmethod
     def default_linestyle_widget():
         return IplotPreferencesForm.create_combo_box(
             {"Solid": "Solid", "Dotted": "Dotted", "Dashed": "Dashed", "None": "None"})
+
+    @staticmethod
+    def default_vertical_lines_widget():
+        # The line styles, None first: a value not set shows as the first one, and draws no vertical lines.
+        return IplotPreferencesForm.create_combo_box(
+            {"None": "None", "Solid": "Solid", "Dotted": "Dotted", "Dashed": "Dashed"})
 
     @staticmethod
     def default_marker_widget():
@@ -218,8 +241,7 @@ class IplotPreferencesForm(QWidget):
 
     @staticmethod
     def default_plot_legend_position_widget():
-        return IplotPreferencesForm.create_combo_box({'same as canvas': 'Same as canvas',
-                                                      'upper right': 'Upper right', 'upper left': 'Upper left',
+        return IplotPreferencesForm.create_combo_box({'upper right': 'Upper right', 'upper left': 'Upper left',
                                                       'upper center': 'Upper center', 'lower right': 'Lower right',
                                                       'lower left': 'Lower left', 'lower center': 'Lower center',
                                                       'center right': 'Center right', 'center left': 'Center left',
@@ -232,11 +254,7 @@ class IplotPreferencesForm(QWidget):
     @staticmethod
     def default_plot_contour_color_map_widget():
         return IplotPreferencesForm.create_combo_box({'viridis': 'Viridis', 'plasma': 'Plasma', 'inferno': 'Inferno',
-                                                      'magma': 'Magma', 'cividis': 'Cividis', 'Greys': 'Greys',
-                                                      'Purples': 'Purples', 'Blues': 'Blues', 'Greens': 'Greens',
-                                                      'Oranges': 'Oranges', 'Reds': 'Reds', 'coolwarm': 'Coolwarm',
-                                                      'bwr': 'Bwr', 'seismic': 'Seismic', 'PiYG': 'PiYG',
-                                                      'RdBu': 'RdBu'})
+                                                      'magma': 'Magma', 'cividis': 'Cividis', 'turbo': 'Turbo'})
 
     @staticmethod
     def default_canvas_legend_layout_widget():
@@ -245,5 +263,5 @@ class IplotPreferencesForm(QWidget):
 
     @staticmethod
     def default_plot_legend_layout_widget():
-        return IplotPreferencesForm.create_combo_box({'same as canvas': 'Same as canvas', 'vertical': 'Vertical',
+        return IplotPreferencesForm.create_combo_box({'vertical': 'Vertical',
                                                       'horizontal': 'Horizontal'})

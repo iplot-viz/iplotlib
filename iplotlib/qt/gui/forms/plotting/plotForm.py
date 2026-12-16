@@ -32,6 +32,8 @@ class PlotXYForm(IplotPreferencesForm):
              "widget": self.create_checkbox()},
             {"label": "Grid", "property": "grid",
              "widget": self.create_checkbox()},
+            {"label": "Grid spacing label", "property": "grid_spacing_label",
+             "widget": self.create_checkbox()},
             {"label": "Legend", "property": "legend",
              "widget": self.create_checkbox()},
             {"label": "Legend position", "property": "legend_position",
@@ -51,7 +53,9 @@ class PlotXYForm(IplotPreferencesForm):
             {"label": "Marker size", "property": "marker_size",
              "widget": self.default_markersize_widget()},
             {"label": "Line Path", "property": "step",
-             "widget": self.default_linepath_widget()}
+             "widget": self.default_linepath_widget()},
+            {"label": "Vertical lines", "property": "vertical_lines",
+             "widget": self.default_vertical_lines_widget()}
         ]
         super().__init__(fields=prototype, label="A plot", parent=parent, f=f)
 

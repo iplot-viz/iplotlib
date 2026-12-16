@@ -18,16 +18,36 @@ from PySide6.QtGui import QShowEvent, QStandardItem, QStandardItemModel
 from PySide6.QtWidgets import (QApplication, QMainWindow, QPushButton, QSplitter, QStackedWidget, QTreeView, QWidget,
                                QScrollArea)
 
+from PySide6.QtGui import QColor, QIcon, QPixmap
+
 from iplotlib.core.axis import Axis, LinearAxis
 from iplotlib.core.canvas import Canvas
+from iplotlib.core.ruler import Ruler
 from iplotlib.core.signal import Signal, SignalXY, SignalContour
-from iplotlib.core.plot import Plot, PlotXY, PlotContour, PlotXYWithSlider
+from iplotlib.core.plot import Plot, PlotXY, PlotContour, PlotXYWithSlider, PlotContourWithSlider
 from iplotlib.qt.gui.forms import (IplotPreferencesForm, AxisForm, CanvasForm, PlotXYForm, PlotContourForm,
-                                   SignalXYForm, SignalContourForm)
+                                   RulerForm, SignalXYForm, SignalContourForm)
 
 from iplotLogging import setupLogger as Sl
 
 logger = Sl.get_logger(__name__, 'INFO')
+
+#: What the mouse sets on a canvas rather than its preferences: the place, width and folding of a legend, and the
+#: signals hidden from it.
+_PLOT_GESTURES = ('legend_anchor', 'legend_width', 'legend_collapsed')
+_SIGNAL_GESTURES = ('hidden',)
+
+
+def _gesture_owners(canvas: Canvas):
+    """The plots and signals of a canvas, each with the names of what the mouse sets on it."""
+    for column in canvas.plots:
+        for plot in column:
+            if isinstance(plot, Plot):
+                yield plot, _PLOT_GESTURES
+                for stack in plot.signals.values():
+                    for signal in stack:
+                        if isinstance(signal, SignalXY):
+                            yield signal, _SIGNAL_GESTURES
 
 
 class IplotQtPreferencesWindow(QMainWindow):
@@ -52,16 +72,19 @@ class IplotQtPreferencesWindow(QMainWindow):
         self.treeView.selectionModel().selectionChanged.connect(self.on_item_selected)
         canvas_assembly.rowsInserted.connect(self.treeView.expandAll)
         self._applyTime = time.time_ns()
-        self.current_canvas = None
+        self.current_canvas = dict()
+        self._legend_positions_chosen = []  # the objects whose legend position was picked, until applied
 
         self._forms = {
             Canvas: CanvasForm(self),
             PlotXY: PlotXYForm(self),
             PlotXYWithSlider: PlotXYForm(self),
             PlotContour: PlotContourForm(self),
+            PlotContourWithSlider: PlotContourForm(self),
             LinearAxis: AxisForm(self),
             SignalXY: SignalXYForm(self),
             SignalContour: SignalContourForm(self),
+            Ruler: RulerForm(self),
             type(None): QPushButton("Select item", parent=self)
         }
         self.formsStack = QStackedWidget()
@@ -70,6 +93,7 @@ class IplotQtPreferencesWindow(QMainWindow):
             if isinstance(form, IplotPreferencesForm):
                 form.onApply.connect(self.onApply.emit)
                 form.onReset.connect(self.onReset.emit)
+                form.legendPositionChosen.connect(self._legend_positions_chosen.append)
 
         index = list(self._forms.keys()).index(Canvas)
         self.formsStack.setCurrentIndex(index)
@@ -94,11 +118,18 @@ class IplotQtPreferencesWindow(QMainWindow):
 
     def post_applied(self):
         self._applyTime = time.time_ns()
+        self._refresh_signal_icons()
+
+    def take_legend_positions_chosen(self) -> list:
+        """The canvas and plots whose legend position the user picked since this was last asked, even where it was."""
+        chosen = list(self._legend_positions_chosen)
+        self._legend_positions_chosen.clear()
+        return chosen
 
     def set_canvas_from_preferences(self):
         # Get the current canvas in order to preserve the preferences if these are reset
-        original_canvas = self.treeView.model().item(0, 0).data(Qt.UserRole)
-        self.current_canvas = copy.deepcopy(original_canvas)
+        original_canvas = self.treeView.model().item(0, 0).data(Qt.ItemDataRole.UserRole)
+        self.current_canvas = original_canvas.to_dict()
 
     def get_collective_m_time(self):
         val = 0
@@ -140,20 +171,47 @@ class IplotQtPreferencesWindow(QMainWindow):
             self.formsStack.currentWidget().set_source_index(self.treeView.model().index(0, 0))
         self.treeView.expandAll()
 
+    def _refresh_signal_icons(self):
+        """Update signal color icons in the tree to reflect current signal colors."""
+        model = self.treeView.model()
+        if not model:
+            return
+        for canvas_row in range(model.rowCount()):
+            canvas_item = model.item(canvas_row, 0)
+            for col_row in range(canvas_item.rowCount()):
+                col_item = canvas_item.child(col_row)
+                for plot_row in range(col_item.rowCount()):
+                    plot_item = col_item.child(plot_row)
+                    for child_row in range(plot_item.rowCount()):
+                        child_item = plot_item.child(child_row)
+                        data = child_item.data(Qt.ItemDataRole.UserRole)
+                        if isinstance(data, Signal) and hasattr(data, 'color') and data.color:
+                            pixmap = QPixmap(12, 12)
+                            pixmap.fill(QColor(data.color))
+                            child_item.setIcon(QIcon(pixmap))
+
     def showEvent(self, event: QShowEvent):
         # Clear selection in the Selection Model
         self.treeView.selectionModel().clearSelection()
         # Select model using the specified command
         self.treeView.selectionModel().select(self.treeView.model().index(0, 0), QItemSelectionModel.Select)
         self.treeView.expandAll()
+        self._refresh_signal_icons()
         self.set_canvas_from_preferences()
         return super().showEvent(event)
 
     def reset_prefs(self, idx: int):
-        canvas = self.treeView.model().item(idx, 0).data(Qt.UserRole)
+        canvas = self.treeView.model().item(idx, 0).data(Qt.ItemDataRole.UserRole)
         if not isinstance(canvas, Canvas):
             return
+        # What the mouse did on the canvas meanwhile is not a preference to discard: a legend dragged, sized or
+        # folded, a signal hidden from its legend.
+        gestures = [(item, {name: getattr(item, name) for name in names}) for item, names in _gesture_owners(canvas)]
         canvas.merge(self.current_canvas)
+        for item, values in gestures:
+            for name, value in values.items():
+                setattr(item, name, value)
+        self._legend_positions_chosen.clear()
 
     def manual_reset(self, idx: int):
         canvas = self.treeView.model().item(idx, 0).data(Qt.ItemDataRole.UserRole)

@@ -12,10 +12,12 @@ Map a python object's attributes to an index (index used by a data widget mapper
 import typing
 
 from PySide6.QtCore import QModelIndex, QObject, Qt
-from PySide6.QtGui import QStandardItemModel
+from PySide6.QtGui import QColor, QStandardItemModel
 from PySide6.QtWidgets import QComboBox
 
-from iplotlib.core import PropertyManager, SignalXY
+from iplotlib.core import PropertyManager, SignalXY, RangeAxis
+from iplotlib.core.display import DisplayScale
+from iplotlib.core.property_manager import themed_value
 from iplotlib.qt.models.beanItem import BeanItem, BeanPrototype
 from iplotlib.qt.utils.conversions import ConversionHelper
 
@@ -49,10 +51,15 @@ class BeanItemModel(QStandardItemModel):
 
         logger.debug(f"PyObject: {self._pyObject}")
 
+        # As rendered on this display: a scaled size is what the user sees
+        # and expects to edit. setData converts it back.
         value = PropertyManager().get_value(self._pyObject, property_name)
 
         if isinstance(self._pyObject, SignalXY) and property_name == 'color' and value is None:
             return PropertyManager().get_value(self._pyObject, 'original_color')
+
+        if property_name == 'label' and value is None:
+            value = getattr(self._pyObject, '_auto_label', None)
 
         if isinstance(widget, QComboBox):
             keys = [widget.itemData(i, Qt.ItemDataRole.UserRole) for i in range(widget.count())]
@@ -83,9 +90,37 @@ class BeanItemModel(QStandardItemModel):
                 return True
             else:
                 if hasattr(self._pyObject, property_name):
-                    type_func = type(getattr(self._pyObject, property_name))
-                    value = ConversionHelper.asType(value, type_func)
+                    if property_name in ["canvas_begin", "canvas_end"]:
+                        value = ConversionHelper.asType(value, float)
+                    else:
+                        type_func = type(getattr(self._pyObject, property_name))
+                        value = ConversionHelper.asType(value, type_func)
+
+                scale = DisplayScale.instance()
+                if property_name in scale.scaled_properties:
+                    # The form shows sizes as rendered. A field the user left
+                    # alone keeps its configured value: the mapper writes every
+                    # widget back on submit, and converting a rounded display
+                    # value would drift it.
+                    raw = PropertyManager().get_raw_value(self._pyObject, property_name)
+                    value = ConversionHelper.asType(value, type(raw))
+                    value = raw if value == scale.apply(property_name, raw) \
+                        else scale.unapply(property_name, value)
+                elif isinstance(value, str):
+                    # Likewise, a colour left alone keeps its configured value, not the one of the theme it shows.
+                    raw = PropertyManager().get_raw_value(self._pyObject, property_name)
+                    shown = themed_value(property_name, raw)
+                    if shown is not raw and QColor(value) == QColor(shown):
+                        value = raw
 
                 setattr(self._pyObject, property_name, value)
+
+                # Keep track of color changed
+                if isinstance(self._pyObject, SignalXY) and property_name == 'color' and value:
+                    setattr(self._pyObject, 'new_color', True)
+
+                elif isinstance(self._pyObject, RangeAxis) and property_name in ['begin', 'end'] and value:
+                    setattr(self._pyObject, 'limits_changed', True)
+
                 self.dataChanged.emit(index, index)
                 return True
