@@ -4,7 +4,6 @@ Demonstrate usage of iplotlib by plotting simple user-defined data.
 
 import os
 import numpy as np
-from docutils.nodes import title
 
 from iplotlib.core import SignalXY, Canvas, PlotXY, PlotImage
 
