@@ -70,3 +70,19 @@ docs/source/generated
 development/*
 !development/*.sh
 !development/*.patch
+
+# IDE settings
+.idea
+.vscode
+
+# Local tool and shell dotfiles
+.claude/
+.mcp.json
+.ripgreprc
+.gitconfig
+.gitmodules
+.bashrc
+.bash_profile
+.profile
+.zshrc
+.zprofile
